@@ -61,11 +61,59 @@ int da_push(DArray *darr, const void *elem) {
     return 0;
 }
 
+int da_push_many(DArray *darr, const void *elems, size_t len) {
+    if (darr == NULL) return -1;
+    if (elem == NULL) return -1;
+    if (len == 0 || darr->len < len) return -1;
+
+    if (len > darr->cap) {
+        void * tmp = realloc(darr->data, darr->cap * darr->elem_size * 2);
+
+        if (tmp == NULL) {
+            return -1;
+        }
+
+        darr->data = tmp;
+        darr->cap *= 2;
+    }
+
+    if (darr->len >= darr->cap) {
+        void * tmp = realloc(darr->data, darr->cap * darr->elem_size * 2);
+
+        if (tmp == NULL) {
+            return -1;
+        }
+
+        darr->data = tmp;
+        darr->cap *= (len / 2 - darr->cap);
+    }
+
+    void *dest = (char *)darr->data + darr->len * darr->elem_size;
+    memcpy(dest, elem, len * darr->elem_size);
+}
+
 void *da_get(const DArray *darr, size_t idx) {
     if (darr == NULL) return NULL;
     if (idx >= darr->len) return NULL;
 
     return (char *)darr->data + idx * darr->elem_size;
+}
+
+int da_erase(DArray *darr, size_t dest_idx, size_t len) {
+    if (darr == NULL) return -1;
+    if (dest_idx >= darr->len) return -1;
+
+    size_t src_idx = dest_idx + len;
+    if (src_idx > darr->len || len <= 0) return -1;
+
+    if (src_idx < darr->len){
+        memmove(da_get(darr, dest_idx), //to
+        da_get(darr, src_idx), //from
+        (darr->len - src_idx)  * darr->elem_size); //how many elem left after (since dest_idx)
+    }
+
+    darr->len -= len;
+    return 0;
 }
 
 int da_pop(DArray *darr) {

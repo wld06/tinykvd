@@ -17,7 +17,8 @@ typedef struct {
 DArray* da_create(size_t elem_size);
 void da_destroy(DArray *darr);
 int da_push(DArray *darr, const void *elem);
+int da_push_many(DArray *darr, const void *elems, size_t len);
 void *da_get(const DArray *darr, size_t idx);
 int da_pop(DArray *darr);
-
+int da_erase(DArray *darr, size_t idx, size_t len);
 #endif //TINYKVD_DYNAMIC_H

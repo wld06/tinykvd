@@ -6,29 +6,25 @@
 #define TINYKVD_CONNECTION_H
 #define K_MAX_MSG 4096
 
-static inline  int32_t read_full(int fd, char *buf, size_t n) {
-    while (n > 0) {
-        ssize_t rv = read(fd, buf, n);
-        if (rv <= 0){ return -1; }
+#include <stdbool.h>
+#include "dynamic.h"
+#include <stdint.h>
 
-        assert((size_t)rv <= n);
-        n -= (size_t)rv;
-        buf += rv;
-    }
 
-    return 0;
-}
+typedef struct {
+    int fd;
 
-static inline  int32_t write_all(int fd, const char *buf, size_t n) {
-    while (n > 0) {
-        ssize_t rv = write(fd, buf, n);
-        if ( rv <= 0 ){ return -1; }
+    // application intention
+    bool want_read;
+    bool want_write;
+    bool want_close;
 
-        assert((size_t)rv <= n);
-        n -= (size_t)rv;
-        buf += rv;
-    }
+    //buffer
+    DArray darr_incoming;
+    DArray darr_outgoing;
+} Conn;
 
-    return 0;
-}
+int32_t read_full(int fd, char *buf, size_t n);
+int32_t write_all(int fd, const char *buf, size_t n);
+
 #endif //TINYKVD_CONNECTION_H
