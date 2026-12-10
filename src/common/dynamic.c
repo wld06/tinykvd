@@ -7,15 +7,9 @@
 
 #define DA_INITIAL_CAP 8
 
-DArray* da_create(size_t elem_size) {
-
-    if (elem_size == 0) return NULL;
-
-    DArray *darr;
-    darr = malloc(sizeof(DArray));
-    if (darr == NULL) {
-        return NULL;
-    }
+int da_init(DArray *darr, size_t elem_size) {
+    if (darr == NULL) return -1;
+    if (elem_size == 0) return -1;
 
     darr->elem_size = elem_size;
     darr->len = 0;
@@ -24,9 +18,25 @@ DArray* da_create(size_t elem_size) {
 
 
     if (darr->data == NULL) {
+        return -1;
+    }
+
+    return 0;
+}
+
+DArray* da_create(size_t elem_size) {
+    DArray *darr;
+    darr = malloc(sizeof(DArray));
+    if (darr == NULL) {
+        return NULL;
+    }
+
+    int r = da_init(darr, elem_size);
+    if (r != 0) {
         free(darr);
         return NULL;
     }
+
     return darr;
 }
 
@@ -63,33 +73,32 @@ int da_push(DArray *darr, const void *elem) {
 
 int da_push_many(DArray *darr, const void *elems, size_t len) {
     if (darr == NULL) return -1;
-    if (elem == NULL) return -1;
-    if (len == 0 || darr->len < len) return -1;
+    if (elems == NULL) return -1;
 
-    if (len > darr->cap) {
-        void * tmp = realloc(darr->data, darr->cap * darr->elem_size * 2);
+    size_t needed = darr->len + len;
+
+    if (needed >= darr->cap) {
+        size_t new_cap = darr->cap * 2;
+        while (new_cap < needed) {
+            new_cap *= 2;
+        }
+
+        void * tmp = realloc(darr->data, new_cap * darr->elem_size);
 
         if (tmp == NULL) {
             return -1;
         }
 
         darr->data = tmp;
-        darr->cap *= 2;
-    }
-
-    if (darr->len >= darr->cap) {
-        void * tmp = realloc(darr->data, darr->cap * darr->elem_size * 2);
-
-        if (tmp == NULL) {
-            return -1;
-        }
-
-        darr->data = tmp;
-        darr->cap *= (len / 2 - darr->cap);
+        darr->cap = new_cap;
     }
 
     void *dest = (char *)darr->data + darr->len * darr->elem_size;
-    memcpy(dest, elem, len * darr->elem_size);
+    memcpy(dest, elems, len * darr->elem_size);
+
+    darr->len += len;
+
+    return 0;
 }
 
 void *da_get(const DArray *darr, size_t idx) {
@@ -99,12 +108,23 @@ void *da_get(const DArray *darr, size_t idx) {
     return (char *)darr->data + idx * darr->elem_size;
 }
 
+int da_assign(DArray *darr, const void *elem, size_t idx) {
+    if (darr == NULL) return -1;
+    if (elem == NULL) return -1;
+    if (idx >= darr->len) return -1;
+
+    void *dest = (char *)darr->data + idx * darr->elem_size;
+    memcpy(dest, elem, darr->elem_size);
+
+    return 0;
+}
+
 int da_erase(DArray *darr, size_t dest_idx, size_t len) {
     if (darr == NULL) return -1;
     if (dest_idx >= darr->len) return -1;
 
     size_t src_idx = dest_idx + len;
-    if (src_idx > darr->len || len <= 0) return -1;
+    if (src_idx > darr->len || len == 0) return -1;
 
     if (src_idx < darr->len){
         memmove(da_get(darr, dest_idx), //to
@@ -123,5 +143,33 @@ int da_pop(DArray *darr) {
     // no need to clear the bytes, anything at index >= len is considered free
     darr->len--;
 
+    return 0;
+}
+
+int da_resize(DArray *darr, size_t new_len, const void* fill) {
+    if (darr == NULL) return -1;
+
+    if (new_len > darr->cap) {
+        void* tmp = realloc(darr->data, new_len * darr->elem_size);
+        if (tmp == NULL) {
+            return -1;
+        }
+        darr->data = tmp;
+        darr->cap = new_len;
+    }
+
+    if (fill != NULL) {
+        for (size_t i = darr->len; i < new_len; i++) {
+            void *dest = (char *)darr->data + i * darr->elem_size;
+            memcpy(dest, fill, darr->elem_size);
+        }
+    } else {
+        if (new_len > darr->len) {
+            void *dest = (char *)darr->data + darr->len * darr->elem_size;
+            memset(dest, 0, (new_len - darr->len) * darr->elem_size);
+        }
+    }
+
+    darr->len = new_len;
     return 0;
 }
