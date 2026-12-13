@@ -23,7 +23,7 @@ static void fd_set_nb(int fd) {
 
 static Conn *handle_accept(int fd) {
     //accept
-    struct sockaddr_in client_addr = {};
+    struct sockaddr_in client_addr = {0};
     socklen_t addrlen = sizeof(client_addr);
     int connfd = accept(fd, (struct sockaddr *)&client_addr, &addrlen);
 
@@ -102,36 +102,14 @@ static bool try_one_request(Conn *conn) {
     return true;
 }
 
-static void handle_read(Conn *conn) {
-    //nonblocking read
-    uint8_t buf[64 * 1024];
-    ssize_t rv = read(conn->fd, buf, sizeof(buf));
-
-    if (rv <= 0) {
-        conn->want_close = true;
-        return;
-    }
-
-    buf_append(&conn->darr_incoming, buf, (size_t)rv);
-
-    //parse accumulated buffer
-    // process parsed messages
-    // remove the message from incoming
-    try_one_request(conn);
-
-    // update readiness
-    if (conn->darr_outgoing.len > 0) { //has a response
-        conn->want_read = false;
-        conn->want_write = true;
-    } else {
-        conn->want_read = true;
-        conn->want_write = false;
-    }
-}
-
 static void handle_write(Conn *conn) {
     assert(conn->darr_outgoing.len > 0);
     ssize_t rv = write(conn->fd, conn->darr_outgoing.data, conn->darr_outgoing.len);
+
+    if (rv < 0 && errno == EAGAIN) {
+        return; //actually not ready for write
+    }
+
     if (rv <= 0) {
         conn->want_close = true;
         return;
@@ -148,6 +126,36 @@ static void handle_write(Conn *conn) {
     }
 }
 
+static void handle_read(Conn *conn) {
+    //nonblocking read
+    uint8_t buf[64 * 1024];
+    ssize_t rv = read(conn->fd, buf, sizeof(buf));
+
+    if (rv <= 0) {
+        conn->want_close = true;
+        return;
+    }
+
+    buf_append(&conn->darr_incoming, buf, (size_t)rv);
+
+    //parse accumulated buffer
+    // process parsed messages
+    // remove the message from incoming
+    while (try_one_request(conn)) {
+
+    }
+
+    // update readiness
+    if (conn->darr_outgoing.len > 0) { //has a response
+        conn->want_read = false;
+        conn->want_write = true;
+        handle_write(conn); //socket is likely ready to write
+    } else {
+        conn->want_read = true;
+        conn->want_write = false;
+    }
+}
+
 int main() {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
 
@@ -156,7 +164,7 @@ int main() {
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &val, sizeof(val));
 
     //bind address
-    struct sockaddr_in addr = {};
+    struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(PORT);
     addr.sin_addr.s_addr = htonl(WILDCARD_IP);
