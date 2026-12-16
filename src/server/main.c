@@ -17,6 +17,11 @@
 #define PORT 1234
 #define WILDCARD_IP 0
 
+typedef struct {
+    uint32_t status;
+    DArray data;
+} Response;
+
 static void fd_set_nb(int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
 }
@@ -66,6 +71,170 @@ static void buf_consume(DArray *buf, size_t n) {
     da_erase(buf, 0, n);
 }
 
+static bool read_u32(const uint8_t **cur, const uint8_t *end ,uint32_t *out) {
+    if ((size_t)(end - *cur) < 4) {
+        return false;
+    }
+
+    memcpy(out, *cur, 4);
+    *cur += 4;
+    return true;
+}
+
+static bool read_str(const uint8_t **cur, const uint8_t *end ,size_t size, DArray *str_out) {
+    if ((size_t)(end - *cur) < size) {
+        return false;
+    }
+    if (da_push_many(str_out, *cur, size) != 0) {
+        return false;
+    }
+    *cur += size;
+    return true;
+}
+
+static int32_t parse_req(const uint8_t *data, size_t size, DArray *out) {
+    const uint8_t *end = data + size;
+    uint32_t nstr = 0;
+
+    if (!read_u32(&data, end, &nstr)) {
+        return -1;
+    }
+
+    if (nstr > K_MAX_MSG) {
+        return -1; // it hitted max cap
+    }
+
+    while (out->len < nstr) {
+        uint32_t len = 0;
+        if (!read_u32(&data, end, &len)) {
+            return -1;
+        }
+
+        DArray str = {0};
+        if (da_init(&str, 1) != 0) return -1;
+        if (da_push(out, &str) != 0) {
+            free(str.data);
+            return -1;
+        }
+
+        if (!read_str(&data, end, len,da_get(out, out->len-1))) {
+            return -1;
+        }
+    }
+
+    if (data != end) {
+        return -1;
+    }
+
+    return 0;
+}
+
+// PLACEHOLDER
+typedef struct {
+    DArray key;
+    DArray data;
+} Map;
+
+static DArray g_data;
+
+static bool str_eq_lit(const DArray *s, const char *lit) {
+    if (memcmp(s->data, lit, strlen(lit)) == 0 ) {
+        return true;
+    }
+
+    return false;
+}
+
+static bool str_comp(const DArray *s1, const DArray *s2) {
+    if (memcmp(s1->data, s2->data, s2->len) == 0 ) {
+        return true;
+    }
+
+    return false;
+}
+
+enum {
+    RES_OK = 0,
+    RES_ERR = 1,    // error
+    RES_NX = 2,     // key not found
+};
+
+static Map* map_find(const DArray *inp_arr, size_t idx) {
+    //find the value of  the key
+    for (size_t i = 0; i < g_data.len; i++) {
+
+        Map *m = da_get(&g_data, i);
+        if (str_comp(&m->key, da_get(inp_arr, idx))) {
+            return m;
+        }
+    }
+
+    return NULL;
+}
+
+static void do_request(DArray *cmd, Response *out) {
+
+    if (cmd->len == 2 && str_eq_lit(da_get(cmd, 0), "get")) {
+
+        DArray *value = NULL;
+        Map *m = NULL;
+
+        m = map_find(cmd, 1);
+        if (m == NULL) {
+            out->status = RES_NX;
+            return;
+        }
+
+        value = &m->data;
+
+        out->data.len = 0;
+        da_push_many(&out->data, value->data, value->len);
+    } else if (cmd->len == 3 && str_eq_lit(da_get(cmd, 0), "set")) {
+        Map *m = NULL;
+
+        m = map_find(cmd, 1);
+        if (m == NULL) {
+            Map local = {0};
+            da_init(&local.data, 1);
+            da_init(&local.key, 1);
+
+            DArray *str = da_get(cmd, 1);
+            da_push_many(&local.key, str->data, str->len);
+
+            da_push(&g_data, &local);
+
+            m = da_get(&g_data, g_data.len -1);
+        }
+
+        // swap
+        DArray tmp = m->data;
+        DArray *cmd_2 = da_get(cmd, 2);
+        m->data = *cmd_2;
+        *cmd_2 = tmp;
+    } else if (cmd->len == 2 && str_eq_lit(da_get(cmd, 0), "del")) {
+        Map *m = map_find(cmd, 1);
+
+        if (m != NULL) {
+            Map *init = (Map *)g_data.data;
+            size_t idx = m - init;
+
+            free(m->data.data);
+            free(m->key.data);
+            da_erase(&g_data, idx, 1);
+        }
+    } else {
+        out->status = RES_ERR;       // unrecognized command
+    }
+}
+
+static void make_response(const Response *resp, DArray *out) {
+    uint32_t resp_len = 4 + (uint32_t)resp->data.len;
+
+    buf_append(out, (const uint8_t *)&resp_len, 4);
+    buf_append(out, (const uint8_t *)&resp->status, 4);
+    buf_append(out, resp->data.data, resp->data.len);
+}
+
 //process 1 request if there is enough data
 static bool try_one_request(Conn *conn) {
     //try pars e accumulated buffer
@@ -91,10 +260,42 @@ static bool try_one_request(Conn *conn) {
     const uint8_t *request = da_get(&conn->darr_incoming, 4);
 
     //process  message
-    //generate response (echo)
 
-    buf_append(&conn->darr_outgoing, (uint8_t *)&len, 4);
-    buf_append(&conn->darr_outgoing, request, len);
+    //in the original its a vector of strings,
+    //so here is a darray with the pointer to a darray of characters (using that as string)
+    DArray cmd = {0};
+    da_init(&cmd, sizeof(DArray));
+
+    if (parse_req(request, len, &cmd) < 0) {
+        conn->want_close = true;
+
+        // free cmd
+        for (size_t i = 0; i < cmd.len; i++) {
+            DArray *s = da_get(&cmd, i);
+            free(s->data);
+        }
+        free(cmd.data);
+
+        return false; //error
+    }
+
+    //generate response (echo)
+    Response resp = {0};
+    da_init(&resp.data, 1);
+
+    do_request(&cmd, &resp);
+    make_response(&resp, &conn->darr_outgoing);
+    free(resp.data.data);
+
+    // free cmd
+    for (size_t i = 0; i < cmd.len; i++) {
+        DArray *s = da_get(&cmd, i);
+        free(s->data);
+    }
+    free(cmd.data);
+
+    //buf_append(&conn->darr_outgoing, (uint8_t *)&len, 4);
+    //buf_append(&conn->darr_outgoing, request, len);
 
     //remove message from incoming
     buf_consume(&conn->darr_incoming, 4 + len);
@@ -158,6 +359,8 @@ static void handle_read(Conn *conn) {
 
 int main() {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    da_init(&g_data, sizeof(Map));
 
     //socket option
     int val = 1;
