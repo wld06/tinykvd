@@ -12,7 +12,7 @@ server:
 # Compile the client and run it
 client:
 	$(CC) $(CFLAGS) -o tinykv-cli src/client/*.c $(COMMON)
-	./tinykv-cli
+	./tinykv-cli $(ARGS)
 
 # Remove the exec
 clean:
