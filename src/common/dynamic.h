@@ -24,4 +24,5 @@ int da_assign(DArray *darr, const void *elem, size_t idx);
 int da_pop(DArray *darr);
 int da_erase(DArray *darr, size_t idx, size_t len);
 int da_resize(DArray *darr, size_t new_len, const void* fill);
+void da_swap(DArray *a, DArray *b);
 #endif //TINYKVD_DYNAMIC_H

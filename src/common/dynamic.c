@@ -173,3 +173,9 @@ int da_resize(DArray *darr, size_t new_len, const void* fill) {
     darr->len = new_len;
     return 0;
 }
+
+void da_swap(DArray *a, DArray *b) {
+    DArray tmp = *a;
+    *a = *b;
+    *b = tmp;
+}
