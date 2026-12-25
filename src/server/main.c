@@ -3,24 +3,124 @@
 //
 
 #include <assert.h>
-
+#include "../common/hashtable.h"
 #include "../common/dynamic.h"
 #include "../common/error.h"
 #include "../common/connection.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
-#include <stdint.h>
 #include <unistd.h>
 #include <poll.h>
 #include <fcntl.h>
 
 #define PORT 1234
 #define WILDCARD_IP 0
+#define container_of(ptr, type, member) \
+    ((type *)((char *)(ptr) - offsetof(type, member)))
 
 typedef struct {
     uint32_t status;
     DArray data;
 } Response;
+
+static struct {
+    HMap db; //top level hashtable
+} g_data;
+
+typedef struct {
+    struct HNode node;
+    DArray *key;
+    DArray *val;
+} Entry;
+
+enum {
+    RES_OK = 0,
+    RES_ERR = 1,    // error
+    RES_NX = 2,     // key not found
+};
+
+static bool entry_eq(struct HNode *lhs, struct HNode *rhs) {
+    Entry *le = container_of(lhs, Entry, node);
+    Entry *re = container_of(rhs, Entry, node);
+    if (le->key->len != re->key->len) {
+        return false;
+    }
+    return memcmp(le->key->data, re->key->data, le->key->len) == 0;
+}
+
+static void do_get(DArray *cmd, Response *out) {
+    Entry key = {0};
+    DArray *cmd_1 = da_get(cmd, 1);
+
+    key.key = cmd_1;
+    key.node.hcode = hash_bytes(key.key->data, key.key->len);
+
+    //hashtable lookup
+    struct HNode *node = hm_lookup(&g_data.db, &key.node, &entry_eq);
+    if (!node) {
+        out->status = RES_NX;
+        return;
+    }
+
+    DArray *val = container_of(node, Entry, node)->val;
+    assert(val->len <= K_MAX_MSG);
+    da_push_many(&out->data, val->data, val->len);
+}
+
+static void do_set(DArray *cmd, Response *out) {
+    Entry tmp = {0};
+    tmp.key = da_get(cmd, 1);
+    tmp.val = da_get(cmd, 2);
+    tmp.node.hcode = hash_bytes(tmp.key->data, tmp.key->len);
+
+    struct HNode *node = hm_lookup(&g_data.db, &tmp.node, &entry_eq);
+    if (node) {
+        DArray *val = container_of(node, Entry, node)->val;
+        da_swap(val, tmp.val);
+        return;
+    }
+
+    Entry *entry = calloc(1, sizeof(Entry));
+    if (entry == NULL) {
+        out->status = RES_ERR;
+        return;
+    }
+
+    entry->key = da_create(1);
+    entry->val = da_create(1);
+
+    if (entry->key == NULL || entry->val == NULL) {
+        out->status = RES_ERR;
+        da_destroy(entry->key);
+        da_destroy(entry->val);
+        free(entry);
+        return;
+    }
+
+    da_swap(entry->key, tmp.key);
+    da_swap(entry->val, tmp.val);
+    entry->node.hcode = tmp.node.hcode;
+
+    hm_insert(&g_data.db, &entry->node);
+}
+
+static void do_del(DArray *cmd, Response *out) {
+    Entry tmp = {0};
+    tmp.key = da_get(cmd, 1);
+    tmp.node.hcode = hash_bytes(tmp.key->data, tmp.key->len);
+
+    struct HNode *node = hm_delete(&g_data.db, &tmp.node, &entry_eq);
+    if (node) {
+        Entry *entry = container_of(node, Entry, node);
+        da_destroy(entry->key);
+        da_destroy(entry->val);
+        free(entry);
+
+        return;
+    }
+
+    out->status = RES_NX;
+}
 
 static void fd_set_nb(int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
@@ -38,7 +138,6 @@ static Conn *handle_accept(int fd) {
 
     // set new conn to nonblocking mode
     fd_set_nb(connfd);
-
     Conn *conn = calloc(1, sizeof(Conn));
 
     if (conn == NULL) {
@@ -135,93 +234,24 @@ typedef struct {
     DArray data;
 } Map;
 
-static DArray g_data;
-
 static bool str_eq_lit(const DArray *s, const char *lit) {
-    if (memcmp(s->data, lit, strlen(lit)) == 0 ) {
-        return true;
+    if (s->len != strlen(lit)) {
+        return false;
     }
-
-    return false;
-}
-
-static bool str_comp(const DArray *s1, const DArray *s2) {
-    if (memcmp(s1->data, s2->data, s2->len) == 0 ) {
-        return true;
-    }
-
-    return false;
-}
-
-enum {
-    RES_OK = 0,
-    RES_ERR = 1,    // error
-    RES_NX = 2,     // key not found
-};
-
-static Map* map_find(const DArray *inp_arr, size_t idx) {
-    //find the value of  the key
-    for (size_t i = 0; i < g_data.len; i++) {
-
-        Map *m = da_get(&g_data, i);
-        if (str_comp(&m->key, da_get(inp_arr, idx))) {
-            return m;
-        }
-    }
-
-    return NULL;
+    return memcmp(s->data, lit, strlen(lit)) == 0;
 }
 
 static void do_request(DArray *cmd, Response *out) {
 
     if (cmd->len == 2 && str_eq_lit(da_get(cmd, 0), "get")) {
+        do_get(cmd, out);
 
-        DArray *value = NULL;
-        Map *m = NULL;
-
-        m = map_find(cmd, 1);
-        if (m == NULL) {
-            out->status = RES_NX;
-            return;
-        }
-
-        value = &m->data;
-
-        out->data.len = 0;
-        da_push_many(&out->data, value->data, value->len);
     } else if (cmd->len == 3 && str_eq_lit(da_get(cmd, 0), "set")) {
-        Map *m = NULL;
+        do_set(cmd, out);
 
-        m = map_find(cmd, 1);
-        if (m == NULL) {
-            Map local = {0};
-            da_init(&local.data, 1);
-            da_init(&local.key, 1);
-
-            DArray *str = da_get(cmd, 1);
-            da_push_many(&local.key, str->data, str->len);
-
-            da_push(&g_data, &local);
-
-            m = da_get(&g_data, g_data.len -1);
-        }
-
-        // swap
-        DArray tmp = m->data;
-        DArray *cmd_2 = da_get(cmd, 2);
-        m->data = *cmd_2;
-        *cmd_2 = tmp;
     } else if (cmd->len == 2 && str_eq_lit(da_get(cmd, 0), "del")) {
-        Map *m = map_find(cmd, 1);
+        do_del(cmd, out);
 
-        if (m != NULL) {
-            Map *init = (Map *)g_data.data;
-            size_t idx = m - init;
-
-            free(m->data.data);
-            free(m->key.data);
-            da_erase(&g_data, idx, 1);
-        }
     } else {
         out->status = RES_ERR;       // unrecognized command
     }
@@ -359,8 +389,6 @@ static void handle_read(Conn *conn) {
 
 int main() {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-
-    da_init(&g_data, sizeof(Map));
 
     //socket option
     int val = 1;
